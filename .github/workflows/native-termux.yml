@@ -102,7 +102,7 @@ jobs:
           "$TOOLCHAIN/aarch64-linux-android${ANDROID_API}-clang" --version
 
       # ==========================================
-      # 修复点：使用 Python 脚本直接打补丁，避免 patch 格式错误
+      # 修复点：使用 Python 脚本打补丁
       # ==========================================
       - name: Apply Android/Bionic host-target compatibility patch
         shell: bash
@@ -110,40 +110,39 @@ jobs:
           python3 - <<'EOF'
           import os
           
-          filepath = 'platform/linuxbsd/detect.py'
-          if not os.path.exists(filepath):
-              raise FileNotFoundError(f"{filepath} not found")
+          def patch_file(filepath, replacements):
+              if not os.path.exists(filepath):
+                  raise FileNotFoundError(f"{filepath} not found")
+              with open(filepath, 'r') as f:
+                  content = f.read()
               
-          with open(filepath, 'r') as f:
-              content = f.read()
+              for old, new in replacements:
+                  if old not in content:
+                      print(f"⚠️ Warning: Could not find pattern in {filepath}: {old}")
+                  else:
+                      content = content.replace(old, new)
+                      
+              with open(filepath, 'w') as f:
+                  f.write(content)
+              print(f"✅ Successfully patched {filepath}")
+
+          # 1. 修补 platform/linuxbsd/detect.py
+          patch_file('platform/linuxbsd/detect.py', [
+              ('    validate_arch(env["arch"], get_name(), supported_arches)\n',
+               '    validate_arch(env["arch"], get_name(), supported_arches)\n\n    # The host is Linux/glibc, but this build targets Android/Bionic.\n    is_android_target = os.environ.get("GDRE_TERMUX_TARGET") == "1"\n'),
+              ('    env.Append(LIBS=["pthread"])',
+               '    if not is_android_target:\n        env.Append(LIBS=["pthread"])'),
+              ('    if platform.libc_ver()[0] != "glibc":\n',
+               '    if is_android_target:\n        print_info("Android/Bionic target: disabling the glibc-specific crash handler.")\n    elif platform.libc_ver()[0] != "glibc":\n'),
+              ('        if env["use_llvm"] and platform.system() != "FreeBSD":\n            env.Append(LIBS=["atomic"])',
+               '        if env["use_llvm"] and platform.system() != "FreeBSD" and not is_android_target:\n            env.Append(LIBS=["atomic"])')
+          ])
           
-          # 1. 添加 is_android_target 变量
-          content = content.replace(
-              '    validate_arch(env["arch"], get_name(), supported_arches)\n',
-              '    validate_arch(env["arch"], get_name(), supported_arches)\n\n    # The host is Linux/glibc, but this build targets Android/Bionic.\n    is_android_target = os.environ.get("GDRE_TERMUX_TARGET") == "1"\n'
-          )
-          
-          # 2. 移除 Android 目标下的 pthread 依赖
-          content = content.replace(
-              '    env.Append(LIBS=["pthread"])',
-              '    if not is_android_target:\n        env.Append(LIBS=["pthread"])'
-          )
-          
-          # 3. 处理 glibc 崩溃处理器
-          content = content.replace(
-              '    if platform.libc_ver()[0] != "glibc":\n',
-              '    if is_android_target:\n        print_info("Android/Bionic target: disabling the glibc-specific crash handler.")\n    elif platform.libc_ver()[0] != "glibc":\n'
-          )
-          
-          # 4. 移除 Android 目标下的 atomic 链接
-          content = content.replace(
-              '        if env["use_llvm"] and platform.system() != "FreeBSD":\n            env.Append(LIBS=["atomic"])',
-              '        if env["use_llvm"] and platform.system() != "FreeBSD" and not is_android_target:\n            env.Append(LIBS=["atomic"])'
-          )
-          
-          with open(filepath, 'w') as f:
-              f.write(content)
-          print("✅ Successfully patched platform/linuxbsd/detect.py")
+          # 2. 修补 modules/gdsdecomp/utility/godot_mono_decomp_wrapper.h
+          patch_file('modules/gdsdecomp/utility/godot_mono_decomp_wrapper.h', [
+              ('static bool is_file_assembly(const String &file);',
+               'bool is_file_assembly(const String &file) const;')
+          ])
           EOF
 
       - name: Build headless Godot CLI for Android Bionic

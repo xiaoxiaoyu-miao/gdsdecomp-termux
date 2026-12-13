@@ -52,23 +52,18 @@ jobs:
           python3 -m pip install --user --break-system-packages scons==4.10.1
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      # ==========================================
-      # 修复点：动态配置 Android SDK
-      # ==========================================
       - name: Configure Android SDK
         shell: bash
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
           
-          # 优先检查预装的 latest 路径
           if [ -n "$SDK_ROOT" ] && [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
             echo "Found preinstalled sdkmanager at: $SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
             echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
             echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
             echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
           else
-            # 如果没有找到，则下载官方命令行工具
             echo "Preinstalled sdkmanager not found. Downloading..."
             SDK_DIR="$HOME/android-sdk"
             mkdir -p "$SDK_DIR/cmdline-tools"
@@ -106,8 +101,50 @@ jobs:
           echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_AR=$TOOLCHAIN/llvm-ar" >> "$GITHUB_ENV"
           "$TOOLCHAIN/aarch64-linux-android${ANDROID_API}-clang" --version
 
+      # ==========================================
+      # 修复点：使用 Python 脚本直接打补丁，避免 patch 格式错误
+      # ==========================================
       - name: Apply Android/Bionic host-target compatibility patch
-        run: git apply --whitespace=nowarn modules/gdsdecomp/patches/linuxbsd-termux.patch
+        shell: bash
+        run: |
+          python3 - <<'EOF'
+          import os
+          
+          filepath = 'platform/linuxbsd/detect.py'
+          if not os.path.exists(filepath):
+              raise FileNotFoundError(f"{filepath} not found")
+              
+          with open(filepath, 'r') as f:
+              content = f.read()
+          
+          # 1. 添加 is_android_target 变量
+          content = content.replace(
+              '    validate_arch(env["arch"], get_name(), supported_arches)\n',
+              '    validate_arch(env["arch"], get_name(), supported_arches)\n\n    # The host is Linux/glibc, but this build targets Android/Bionic.\n    is_android_target = os.environ.get("GDRE_TERMUX_TARGET") == "1"\n'
+          )
+          
+          # 2. 移除 Android 目标下的 pthread 依赖
+          content = content.replace(
+              '    env.Append(LIBS=["pthread"])',
+              '    if not is_android_target:\n        env.Append(LIBS=["pthread"])'
+          )
+          
+          # 3. 处理 glibc 崩溃处理器
+          content = content.replace(
+              '    if platform.libc_ver()[0] != "glibc":\n',
+              '    if is_android_target:\n        print_info("Android/Bionic target: disabling the glibc-specific crash handler.")\n    elif platform.libc_ver()[0] != "glibc":\n'
+          )
+          
+          # 4. 移除 Android 目标下的 atomic 链接
+          content = content.replace(
+              '        if env["use_llvm"] and platform.system() != "FreeBSD":\n            env.Append(LIBS=["atomic"])',
+              '        if env["use_llvm"] and platform.system() != "FreeBSD" and not is_android_target:\n            env.Append(LIBS=["atomic"])'
+          )
+          
+          with open(filepath, 'w') as f:
+              f.write(content)
+          print("✅ Successfully patched platform/linuxbsd/detect.py")
+          EOF
 
       - name: Build headless Godot CLI for Android Bionic
         shell: bash

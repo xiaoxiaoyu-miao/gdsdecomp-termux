@@ -52,14 +52,33 @@ jobs:
           python3 -m pip install --user --break-system-packages scons==4.10.1
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: Configure preinstalled Android SDK
+      # ==========================================
+      # 修复点：动态配置 Android SDK
+      # ==========================================
+      - name: Configure Android SDK
         shell: bash
         run: |
-          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
-          test -x "$SDK_ROOT/cmdline-tools/16.0/bin/sdkmanager"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "$SDK_ROOT/cmdline-tools/16.0/bin" >> "$GITHUB_PATH"
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          
+          # 优先检查预装的 latest 路径
+          if [ -n "$SDK_ROOT" ] && [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            echo "Found preinstalled sdkmanager at: $SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+            echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+            echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+            echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          else
+            # 如果没有找到，则下载官方命令行工具
+            echo "Preinstalled sdkmanager not found. Downloading..."
+            SDK_DIR="$HOME/android-sdk"
+            mkdir -p "$SDK_DIR/cmdline-tools"
+            wget -q "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -O /tmp/cmdline-tools.zip
+            unzip -q /tmp/cmdline-tools.zip -d /tmp
+            mv /tmp/cmdline-tools "$SDK_DIR/cmdline-tools/latest"
+            echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+            echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+            echo "$SDK_DIR/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          fi
 
       - name: Install NDK 28
         shell: bash
